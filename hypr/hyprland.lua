@@ -300,47 +300,67 @@ end)
 ---------------------
 local mainMod = "SUPER"
 
--- Apps
-hl.bind(mainMod .. " + S", hl.dsp.exec_cmd(terminal))
-hl.bind(mainMod .. " + Q", hl.dsp.workspace.toggle_special("term"))
-hl.bind(mainMod .. " + W", hl.dsp.exec_cmd(fileManager))
-hl.bind(mainMod .. " + tab", hl.dsp.exec_cmd(browser))
-hl.bind(mainMod .. " + A", hl.dsp.exec_cmd(obsidian))
-hl.bind(mainMod .. " + space", hl.dsp.exec_cmd(menu))
+-- Apps (Right hand)
+hl.bind(mainMod .. " + Y", hl.dsp.window.close())
+hl.bind(mainMod .. " + U", hl.dsp.exec_cmd(terminal))
+hl.bind(mainMod .. " + I", hl.dsp.exec_cmd(browser))
+hl.bind(mainMod .. " + O", hl.dsp.exec_cmd(fileManager))
+hl.bind(mainMod .. " + P", hl.dsp.exec_cmd(obsidian))
 
--- Window basics
-hl.bind(mainMod .. " + grave", hl.dsp.window.close())
-hl.bind(mainMod .. " + V", hl.dsp.window.float({ action = "toggle" }))
-hl.bind(mainMod .. " + F", hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }))
-
--- Screen snip
-hl.bind(mainMod .. " + SHIFT + c", hl.dsp.exec_cmd('grim -g "$(slurp)" - | wl-copy'))
-
--- Lock / shutdown
--- (Lock moved off SUPER+SHIFT+L, which is now "move window right")
-hl.bind(mainMod .. " + Escape", hl.dsp.exec_cmd(lockscreen))
-hl.bind(
-	mainMod .. " + M",
-	hl.dsp.exec_cmd("command -v hyprshutdown >/dev/null 2>&1 && hyprshutdown || hyprctl dispatch exit")
-)
-
--- Focus (vim keys). Crosses between monitors at the edge of a workspace.
+-- Focus (vim keys - Right hand)
 hl.bind(mainMod .. " + h", hl.dsp.focus({ direction = "left" }))
 hl.bind(mainMod .. " + l", hl.dsp.focus({ direction = "right" }))
 hl.bind(mainMod .. " + k", hl.dsp.focus({ direction = "up" }))
 hl.bind(mainMod .. " + j", hl.dsp.focus({ direction = "down" }))
 
--- Move window within the layout
+-- Move window to monitor (Right hand)
+hl.bind(mainMod .. " + n", hl.dsp.window.move({ monitor = "DP-2", follow = true }))
+hl.bind(mainMod .. " + m", hl.dsp.window.move({ monitor = "DP-1", follow = true }))
+
+-- Workspaces (Left hand)
+hl.bind(mainMod .. " + q", hl.dsp.focus({ workspace = 1 }))
+hl.bind(mainMod .. " + w", hl.dsp.focus({ workspace = 2 }))
+hl.bind(mainMod .. " + e", hl.dsp.focus({ workspace = 3 }))
+hl.bind(mainMod .. " + r", hl.dsp.focus({ workspace = 4 }))
+hl.bind(mainMod .. " + t", hl.dsp.focus({ workspace = 5 }))
+
+-- Move window to workspace (Left hand)
+hl.bind(mainMod .. " + z", hl.dsp.window.move({ workspace = 1 }))
+hl.bind(mainMod .. " + x", hl.dsp.window.move({ workspace = 2 }))
+hl.bind(mainMod .. " + c", hl.dsp.window.move({ workspace = 3 }))
+hl.bind(mainMod .. " + v", hl.dsp.window.move({ workspace = 4 }))
+hl.bind(mainMod .. " + b", hl.dsp.window.move({ workspace = 5 }))
+
+-- System (Left hand)
+hl.bind(mainMod .. " + a", hl.dsp.exec_cmd(menu))
+hl.bind(mainMod .. " + s", hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }))
+hl.bind(mainMod .. " + d", hl.dsp.window.float({ action = "toggle" }))
+hl.bind(mainMod .. " + f", hl.dsp.exec_cmd(menu))
+
+-- Screen snip
+hl.bind(mainMod .. " + SHIFT + c", hl.dsp.exec_cmd('grim -g "$(slurp)" - | wl-copy'))
+
+-- Lock / Shutdown
+hl.bind(mainMod .. " + Escape", hl.dsp.exec_cmd(lockscreen))
+hl.bind(
+	mainMod .. " + SHIFT + m",
+	hl.dsp.exec_cmd("command -v hyprshutdown >/dev/null 2>&1 && hyprshutdown || hyprctl dispatch exit")
+)
+
+-- Scratch terminal
+hl.bind(mainMod .. " + Return", hl.dsp.workspace.toggle_special("term"))
+
+-- Move window within layout (Shift + vim keys)
 hl.bind(mainMod .. " + SHIFT + h", hl.dsp.window.move({ direction = "left" }))
 hl.bind(mainMod .. " + SHIFT + l", hl.dsp.window.move({ direction = "right" }))
 hl.bind(mainMod .. " + SHIFT + k", hl.dsp.window.move({ direction = "up" }))
 hl.bind(mainMod .. " + SHIFT + j", hl.dsp.window.move({ direction = "down" }))
 
--- Send window to the other monitor (and follow it)
+-- Send window to other monitor
 hl.bind(mainMod .. " + ALT + h", hl.dsp.window.move({ monitor = "l", follow = true }))
 hl.bind(mainMod .. " + ALT + l", hl.dsp.window.move({ monitor = "r", follow = true }))
 
--- Scrolling layout controls (right monitor)
+-- Scrolling layout controls (horizontal monitor, workspaces 1-5)
 hl.bind(mainMod .. " + period", hl.dsp.layout("move +col")) -- scroll view right
 hl.bind(mainMod .. " + comma", hl.dsp.layout("move -col")) -- scroll view left
 hl.bind(mainMod .. " + CTRL + h", hl.dsp.layout("swapcol l")) -- swap column left
@@ -350,23 +370,21 @@ hl.bind(mainMod .. " + SHIFT + R", hl.dsp.layout("colresize -conf"))
 hl.bind(mainMod .. " + bracketleft", hl.dsp.layout("consume_or_expel prev")) -- merge into / split out of column
 hl.bind(mainMod .. " + bracketright", hl.dsp.layout("consume_or_expel next"))
 
--- Master layout controls (left monitor)
-hl.bind(mainMod .. " + Return", hl.dsp.layout("swapwithmaster")) -- promote focused window to the big slot
-hl.bind(mainMod .. " + O", hl.dsp.layout("orientationnext")) -- cycle top/right/bottom/left
+-- Master layout controls (vertical monitor, workspaces 6-10)
+hl.bind(mainMod .. " + o", hl.dsp.layout("orientationnext"))
 
--- Workspaces: SUPER + 1-5 = right monitor, SUPER + 6-0 = left monitor (0 = workspace 10)
--- SUPER + SHIFT + number sends the focused window to that workspace
+-- Workspaces 1-10 (number row on Layer 1)
 for i = 1, 10 do
 	local key = i % 10
 	hl.bind(mainMod .. " + " .. key, hl.dsp.focus({ workspace = i }))
 	hl.bind(mainMod .. " + SHIFT + " .. key, hl.dsp.window.move({ workspace = i }))
 end
 
--- Scroll through existing workspaces with mainMod + scroll
+-- Scroll through workspaces with mouse
 hl.bind(mainMod .. " + mouse_down", hl.dsp.focus({ workspace = "e+1" }))
 hl.bind(mainMod .. " + mouse_up", hl.dsp.focus({ workspace = "e-1" }))
 
--- Move/resize windows with mainMod + LMB/RMB and dragging
+-- Move/resize windows with mouse
 hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(), { mouse = true })
 hl.bind(mainMod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
 
@@ -391,7 +409,6 @@ hl.bind(
 	hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"),
 	{ locked = true, repeating = true }
 )
--- Requires playerctl
 hl.bind("XF86AudioNext", hl.dsp.exec_cmd("playerctl next"), { locked = true })
 hl.bind("XF86AudioPause", hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })
 hl.bind("XF86AudioPlay", hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })
