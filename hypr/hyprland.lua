@@ -371,7 +371,9 @@ hl.bind(mainMod .. " + bracketleft", hl.dsp.layout("consume_or_expel prev")) -- 
 hl.bind(mainMod .. " + bracketright", hl.dsp.layout("consume_or_expel next"))
 
 -- Master layout controls (vertical monitor, workspaces 6-10)
-hl.bind(mainMod .. " + o", hl.dsp.layout("orientationnext"))
+-- orientationnext moved off 'o' (SUPER+O is the file manager; a bare 'o' bind
+-- fired this master-only dispatcher on scrolling workspaces and errored)
+hl.bind(mainMod .. " + g", hl.dsp.layout("orientationnext"))
 
 -- Workspaces 1-10 (number row on Layer 1)
 for i = 1, 10 do
@@ -391,17 +393,17 @@ hl.bind(mainMod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
 -- Multimedia keys
 hl.bind(
 	"XF86AudioRaiseVolume",
-	hl.dsp.exec_cmd("wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"),
+	hl.dsp.exec_cmd("/home/trfar/.local/bin/vol up"),
 	{ locked = true, repeating = true }
 )
 hl.bind(
 	"XF86AudioLowerVolume",
-	hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"),
+	hl.dsp.exec_cmd("/home/trfar/.local/bin/vol down"),
 	{ locked = true, repeating = true }
 )
 hl.bind(
 	"XF86AudioMute",
-	hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"),
+	hl.dsp.exec_cmd("/home/trfar/.local/bin/vol mute"),
 	{ locked = true, repeating = true }
 )
 hl.bind(

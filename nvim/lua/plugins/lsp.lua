@@ -11,7 +11,7 @@ vim.api.nvim_create_autocmd('LspAttach', {
   callback = function(event)
     local map = function(keys, func, desc, mode)
       mode = mode or 'n'
-      vim.keymap.set(mode, keys, func, { buffer = event.buf, desc = 'LSP: ' .. desc })
+      vim.keymap.set(mode, keys, func, { buf = event.buf, desc = 'LSP: ' .. desc })
     end
     map('grn', vim.lsp.buf.rename, '[R]e[n]ame')
     map('gra', vim.lsp.buf.code_action, '[G]oto Code [A]ction', { 'n', 'x' })
@@ -22,13 +22,13 @@ vim.api.nvim_create_autocmd('LspAttach', {
     if client and client:supports_method('textDocument/documentHighlight', event.buf) then
       local highlight_augroup = vim.api.nvim_create_augroup('kickstart-lsp-highlight', { clear = false })
       vim.api.nvim_create_autocmd({ 'CursorHold', 'CursorHoldI' }, {
-        buffer = event.buf,
+        buf = event.buf,
         group = highlight_augroup,
         callback = vim.lsp.buf.document_highlight,
       })
 
       vim.api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI' }, {
-        buffer = event.buf,
+        buf = event.buf,
         group = highlight_augroup,
         callback = vim.lsp.buf.clear_references,
       })
@@ -37,7 +37,7 @@ vim.api.nvim_create_autocmd('LspAttach', {
         group = vim.api.nvim_create_augroup('kickstart-lsp-detach', { clear = true }),
         callback = function(event2)
           vim.lsp.buf.clear_references()
-          vim.api.nvim_clear_autocmds { group = 'kickstart-lsp-highlight', buffer = event2.buf }
+          vim.api.nvim_clear_autocmds { group = 'kickstart-lsp-highlight', buf = event2.buf }
         end,
       })
     end
@@ -103,7 +103,7 @@ vim.pack.add {
 }
 require('mason').setup {}
 require('mason-lspconfig').setup {
-  automatic_enable = { exclude = { 'stylua' } }, -- stylua is a formatter here, not a wanted LSP
+  automatic_enable = { exclude = { 'stylua', 'yamlls' } }, -- stylua is a formatter here, not a wanted LSP; yamlls needs Node.js, which isn't installed
 }
 local ensure_installed = vim.tbl_keys(servers or {})
 vim.list_extend(ensure_installed, {
@@ -112,7 +112,6 @@ vim.list_extend(ensure_installed, {
   'rust_analyzer',
   'clangd',
   'bash-language-server',
-  'yaml-language-server',
 })
 require('mason-tool-installer').setup { ensure_installed = ensure_installed }
 

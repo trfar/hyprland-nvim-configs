@@ -26,7 +26,7 @@ require('conform').setup {
     rust = { 'rustfmt' },
     cpp = { 'clang-format' },
     c = { 'clang-format' },
-    python = { 'isort', 'black' },
+    python = { 'ruff_organize_imports', 'ruff_format' }, -- ruff (mason) replaces isort/black, which aren't installed
     lua = { 'stylua' },
   },
 }

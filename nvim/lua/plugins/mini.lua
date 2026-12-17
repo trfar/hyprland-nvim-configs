@@ -32,7 +32,7 @@ vim.api.nvim_create_autocmd('User', {
       MiniFiles.set_target_window(new_target)
       MiniFiles.go_in()
     end, {
-      buffer = buf,
+      buf = buf,
       desc = 'Open in vertical split',
     })
     -- Horizontal split below
@@ -45,7 +45,7 @@ vim.api.nvim_create_autocmd('User', {
       MiniFiles.set_target_window(new_target)
       MiniFiles.go_in()
     end, {
-      buffer = buf,
+      buf = buf,
       desc = 'Open in horizontal split',
     })
   end,

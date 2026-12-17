@@ -41,16 +41,16 @@ vim.api.nvim_create_autocmd('LspAttach', {
   callback = function(event)
     local buf = event.buf
 
-    vim.keymap.set('n', 'grr', builtin.lsp_references, { buffer = buf, desc = '[G]oto [R]eferences' })
+    vim.keymap.set('n', 'grr', builtin.lsp_references, { buf = buf, desc = '[G]oto [R]eferences' })
     -- Implementation of the word under the cursor
-    vim.keymap.set('n', 'gri', builtin.lsp_implementations, { buffer = buf, desc = '[G]oto [I]mplementation' })
+    vim.keymap.set('n', 'gri', builtin.lsp_implementations, { buf = buf, desc = '[G]oto [I]mplementation' })
     -- Definition; jump back with <C-t>
-    vim.keymap.set('n', 'grd', builtin.lsp_definitions, { buffer = buf, desc = '[G]oto [D]efinition' })
+    vim.keymap.set('n', 'grd', builtin.lsp_definitions, { buf = buf, desc = '[G]oto [D]efinition' })
     -- Symbols in the current document / whole workspace
-    vim.keymap.set('n', 'gO', builtin.lsp_document_symbols, { buffer = buf, desc = 'Open Document Symbols' })
-    vim.keymap.set('n', 'gW', builtin.lsp_dynamic_workspace_symbols, { buffer = buf, desc = 'Open Workspace Symbols' })
+    vim.keymap.set('n', 'gO', builtin.lsp_document_symbols, { buf = buf, desc = 'Open Document Symbols' })
+    vim.keymap.set('n', 'gW', builtin.lsp_dynamic_workspace_symbols, { buf = buf, desc = 'Open Workspace Symbols' })
     -- Type definition (the type, not where it was defined)
-    vim.keymap.set('n', 'grt', builtin.lsp_type_definitions, { buffer = buf, desc = '[G]oto [T]ype Definition' })
+    vim.keymap.set('n', 'grt', builtin.lsp_type_definitions, { buf = buf, desc = '[G]oto [T]ype Definition' })
   end,
 })
 

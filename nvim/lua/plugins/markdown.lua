@@ -8,7 +8,7 @@ vim.pack.add { gh 'iamcco/markdown-preview.nvim' }
 
 vim.api.nvim_create_autocmd('FileType', {
   pattern = 'markdown',
-  callback = function(ev) vim.keymap.set('n', '<leader>mp', '<cmd>MarkdownPreviewToggle<cr>', { buffer = ev.buf, desc = '[M]arkdown [P]review toggle' }) end,
+  callback = function(ev) vim.keymap.set('n', '<leader>mp', '<cmd>MarkdownPreviewToggle<cr>', { buf = ev.buf, desc = '[M]arkdown [P]review toggle' }) end,
 })
 
 -- In-buffer rendering
