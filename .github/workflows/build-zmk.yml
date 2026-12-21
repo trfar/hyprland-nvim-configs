@@ -1,0 +1,83 @@
+# Builds the ZMK firmware for the Corne Wireless (nice!nano v2) from zmk/.
+#
+# Why this isn't `uses: zmkfirmware/zmk/.github/workflows/build-user-config.yml`:
+# ZMK's official reusable workflow runs `west update` from the repo root, but
+# `west init -l zmk/config` creates the workspace in zmk/ — so it fails for any
+# config not at the repo root (zmkfirmware/zmk#3006, fix in #3214 unmerged).
+# This workflow is the same build with west run from the workspace root (zmk/).
+name: Build ZMK firmware
+
+on:
+  push:
+    paths:
+      - 'zmk/**'
+      - '.github/workflows/build-zmk.yml'
+  pull_request:
+    paths:
+      - 'zmk/**'
+  workflow_dispatch:
+
+jobs:
+  matrix:
+    name: Read build matrix
+    runs-on: ubuntu-22.04
+    outputs:
+      build_matrix: ${{ env.build_matrix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read zmk/build.yaml
+        run: echo "build_matrix=$(yq -oj -I0 zmk/build.yaml)" >> "$GITHUB_ENV"
+
+  build:
+    name: Build ${{ matrix.shield }}
+    needs: matrix
+    runs-on: ubuntu-latest
+    container:
+      image: zmkfirmware/zmk-build-arm:stable
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.matrix.outputs.build_matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache west modules
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: |
+            zmk/modules/
+            zmk/tools/
+            zmk/zephyr/
+            zmk/bootloader/
+            zmk/zmk/
+          key: Linux-zmk-${{ hashFiles('zmk/config/west.yml', 'zmk/build.yaml') }}
+          restore-keys: |
+            Linux-zmk-
+
+      - name: Build
+        working-directory: zmk
+        env:
+          BOARD: ${{ matrix.board }}
+          SHIELD: ${{ matrix.shield }}
+          SNIPPET: ${{ matrix.snippet }}
+        run: |
+          set -x
+          west init -l "$PWD/config"
+          west update --fetch-opt=--filter=tree:0
+          west zephyr-export
+          if [ -n "$SNIPPET" ]; then
+            west build -s zmk/app -d "build/$SHIELD" -b "$BOARD" -S "$SNIPPET" \
+              -- -DZMK_CONFIG="$PWD/config" -DSHIELD="$SHIELD"
+          else
+            west build -s zmk/app -d "build/$SHIELD" -b "$BOARD" \
+              -- -DZMK_CONFIG="$PWD/config" -DSHIELD="$SHIELD"
+          fi
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.shield }}-zmk
+          path: zmk/build/${{ matrix.shield }}/zephyr/zmk.uf2
