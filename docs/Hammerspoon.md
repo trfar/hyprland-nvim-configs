@@ -22,15 +22,23 @@ For someone new to the macOS window-management setup. `hammerspoon/init.lua` mir
 | `⌘⌥h` / `⌘⌥l` | Move the focused window to the other monitor |
 | `⌘1`–`⌘0` | Switch to the Nth user Space on the display with focus |
 | `⌘⇧1`–`⌘0` | Send the focused window to that Space |
-| `⌘S` | Terminal (Alacritty) — new window |
-| `⌘W` | Finder |
-| `⌘Q` | Browser (Zen) |
-| `⌘⇧A` | Obsidian |
-| `⌘`` ` | Close the focused window |
-| `⌘Esc` | Quit the active app |
-| `⌘M` | Shut down |
+| `⌘` + scroll | Previous / next Space (scroll up = previous) |
+| `⌘,` / `⌘.` | Focus previous / next column |
+| `⌘[` / `⌘]` | Move the focused window one slot left / right in tile order |
+| `⌘r` / `⌘⇧r` | Cycle column widths (2 windows only: `0.333 / 0.5 / 0.667 / 1.0`) |
+| `⌘⇧U` | Terminal (Alacritty) — new window |
+| `⌘Return` | Scratch terminal — toggle a dedicated Alacritty window |
+| `⌘⇧I` | Browser (Zen) |
+| `⌘⇧O` | Finder |
+| `⌘⇧P` | Obsidian |
+| `⌘⇧Y` | Close the focused window |
+| `⌘F` | App search (Spotlight) — `⌘Space` is swallowed, use `⌘F` |
+| `⌘Esc` | Lock the screen |
+| `⌘⇧M` | Shut down |
 
-Left native and untouched: Spotlight (menu key), `⌃⌘Q` lock, `⌘⇧4` screenshot, `⌃⌘F` fullscreen.
+Left native and untouched: `⌘M` minimize, `⌘⇧4` screenshot, `Ctrl+Cmd+F` fullscreen.
+
+Deliberately **not** ported from Hyprland: left-hand `q/w/e/r/t` and `z/x/c/v/b` (workspace switch/send) and system `a`/`s`/`d` (menu/fullscreen/float). On macOS `⌘` is the app modifier, so those would steal Quit/Close/Undo/Cut/Copy/Paste/Bold/Save/Find. Numbers on the Corne Lower layer (`⌘1`–`⌘0`) cover workspaces instead, and `⌘⇧V` covers float. `SUPER+n/m` (absolute monitor) is also skipped — `⌘⌥h/l` covers moving between monitors.
 
 ## Setup
 
@@ -46,3 +54,4 @@ Left native and untouched: Spotlight (menu key), `⌃⌘Q` lock, `⌘⇧4` scree
 - Space switches flash Mission Control briefly — that's the native switch, not a bug.
 - Sending a window to another Space (`⌘⇧N`) is a **visible simulated drag** of the title bar to the screen edge. `hs.spaces.moveWindowToSpace` is broken on macOS 15/26 (Hammerspoon #3698), so the script does the macOS-native thing: grab the window, drag it to the edge, let the OS switch Spaces with it. The tiler is paused for ~2s per Space crossed while that happens. Needs Input Monitoring.
 - `⌘1` may collide with the system App Exposé shortcut — if `⌘1` does nothing, free it under System Settings → Keyboard → Keyboard Shortcuts → Mission Control.
+- `⌘F` opens Spotlight via `hs.application.launchOrFocus("Spotlight")`; if that ever stops showing the search field, fall back to a synthetic `⌘Space` keystroke.

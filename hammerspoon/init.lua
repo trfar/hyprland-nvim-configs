@@ -3,6 +3,9 @@
 -- :visibleFrame, no window :level). Reload: menu bar icon → Reload.
 -- Not a WM: no borders, no master layout, no always-on-top
 -- (float = excluded from the tiler).
+-- Left-hand / system letters (qwert, zxcvb, a/s/d) are intentionally not
+-- ported — ⌘ is the macOS app modifier, so they would steal editing keys.
+require("hs.ipc") -- enables the `hs` CLI for diagnostics (hs -c '...')
 -- per-machine
 local apps = {
 	terminal = "Alacritty",
@@ -18,8 +21,12 @@ local MENUBAR = 25 -- top inset; bump for a taller menu bar
 
 hs.window.animationDuration = ANIM
 
--- launchers. Native stand-ins for the rest: Spotlight = menu,
--- Ctrl+Cmd+Q = lock, Cmd+Shift+4 = slurp, Ctrl+Cmd+F = fullscreen.
+-- launchers. Search is ⌘F (Hyprland SUPER+f -> fuzzel); ⌘Space is
+-- swallowed below so Spotlight only opens via ⌘F. Native and untouched:
+-- ⌘⇧4 screenshot, Ctrl+Cmd+F fullscreen, ⌘M minimize.
+-- Left-hand (qwert/zxcvb) and system (a/s/d) letters are deliberately NOT
+-- ported: on macOS ⌘ is the app modifier, so they would steal
+-- quit/undo/copy/paste/save/find. Numbers (Lower layer) cover workspaces.
 local function launch(name)
 	hs.application.launchOrFocus(name)
 end
@@ -31,19 +38,24 @@ local function newTerminal()
 		launch(apps.terminal)
 	end
 end
-hs.hotkey.bind(mod, "S", newTerminal)
-hs.hotkey.bind(mod, "W", function() launch(apps.fileManager) end)
-hs.hotkey.bind(mod, "Q", function() launch(apps.browser) end)
-hs.hotkey.bind({ "cmd", "shift" }, "A", function() launch(apps.obsidian) end)
-hs.hotkey.bind(mod, "`", function() -- close focused window
+hs.hotkey.bind({ "cmd", "shift" }, "y", function() -- close focused window
 	local w = hs.window.focusedWindow()
 	if w then w:close() end
 end)
-hs.hotkey.bind(mod, "escape", function() -- quit active app
-	local a = hs.application.frontmostApplication()
-	if a then a:kill() end
+hs.hotkey.bind({ "cmd", "shift" }, "u", newTerminal)
+hs.hotkey.bind({ "cmd", "shift" }, "i", function() launch(apps.browser) end)
+hs.hotkey.bind({ "cmd", "shift" }, "o", function() launch(apps.fileManager) end)
+hs.hotkey.bind({ "cmd", "shift" }, "p", function() launch(apps.obsidian) end)
+hs.hotkey.bind(mod, "f", function() -- app search, Hyprland SUPER+f: synthetic
+	-- ⌘Space gives Spotlight's native open/close toggle. ⌘Space itself is
+	-- remapped to ⌘F at the system level (symbolic hotkey 64), so this
+	-- bind is the fallback until the next login.
+	hs.eventtap.keyStroke({ "cmd" }, "space")
 end)
-hs.hotkey.bind(mod, "M", function() -- shut down
+hs.hotkey.bind(mod, "escape", function() -- lock (Hyprland SUPER+Escape)
+	hs.caffeinate.lockScreen()
+end)
+hs.hotkey.bind({ "cmd", "shift" }, "m", function() -- shut down
 	hs.osascript.applescript('tell application "System Events" to shut down')
 end)
 
@@ -56,9 +68,15 @@ local SYSTEM_APPS = { -- windows that must never be tiled
 	["Spotlight"] = true, -- macOS ⌘Space search bar
 }
 
+local appNameCache = {} -- window id -> app name (a window's app never changes)
 local function isManaged(w)
-	local a = w.application and w:application()
-	if a and SYSTEM_APPS[a:name()] then
+	local name = appNameCache[w:id()]
+	if name == nil then
+		local a = w.application and w:application()
+		name = a and a:name() or false
+		appNameCache[w:id()] = name
+	end
+	if name and SYSTEM_APPS[name] then
 		return false
 	end
 	return w:isStandard() -- exclude app popovers (Control Center, brightness/volume/battery, WiFi)
@@ -70,8 +88,15 @@ local managedFilter = hs.window.filter.new(function(w)
 	return w ~= nil and isManaged(w)
 end)
 -- managed windows on the CURRENT space of each display (the filter also
--- sees windows on other spaces; windowSpaces tells us where they really are)
+-- sees windows on other spaces; windowSpaces tells us where they really are).
+-- Cached for 0.1s: windowSpaces() is an AX call, and scheduleTile + tileNow
+-- + candidates would otherwise re-query every window three times per event.
+local winCacheT, winCacheWins = 0, nil
 local function managedWindows()
+	local now = hs.timer.secondsSinceEpoch()
+	if winCacheWins and now - winCacheT < 0.1 then
+		return winCacheWins
+	end
 	local here = {}
 	for _, sid in pairs(hs.spaces.activeSpaces() or {}) do
 		here[sid] = true
@@ -90,6 +115,7 @@ local function managedWindows()
 			out[#out + 1] = w
 		end
 	end
+	winCacheT, winCacheWins = now, out
 	return out
 end
 
@@ -150,36 +176,42 @@ end
 local function tileNow()
 	local groups = {}
 	for _, w in ipairs(managedWindows()) do
+		-- one frame() per window: derive the screen from it, sort by it,
+		-- and reuse it for the settled check instead of re-querying AX
+		local f = w:frame()
+		local s = screenOfPoint({ x = f.x + f.w / 2, y = f.y + f.h / 2 })
 		-- key by screen id: screen userdata is not identity-stable
-		local s = screenOf(w)
 		local g = groups[s:id()] or { screen = s, wins = {} }
 		groups[s:id()] = g
-		g.wins[#g.wins + 1] = w
+		g.wins[#g.wins + 1] = { w = w, f = f }
 	end
 	for _, g in pairs(groups) do
-		table.sort(g.wins, function(a, b)
-			return a:frame().x < b:frame().x
-		end)
+		table.sort(g.wins, function(a, b) return a.f.x < b.f.x end)
 		local frames = targetFrames(g.screen, #g.wins)
-		for i, w in ipairs(g.wins) do
-			if not frameSettled(w:frame(), frames[i]) then
-				w:move(frames[i])
+		for i, e in ipairs(g.wins) do
+			if not frameSettled(e.f, frames[i]) then
+				e.w:move(frames[i])
 			end
 		end
 	end
 end
 
--- re-tile only when the managed SET changes; the 0.75s poll covers
+-- re-tile only when the managed SET changes; the 0.5s poll covers
 -- windowCreated events the filter drops for windows invisible at birth.
+-- Trailing debounce: a burst of events resets the timer, so the tile runs
+-- 0.1s after the LAST event (not mid-animation after the first), and
 -- lastSet advances on success only, so a failed tile retries next tick.
-local lastSet, pending, tilingPaused = nil, false, false
+local lastSet, tilingPaused = nil, false
+local tileTimer = nil
 local function scheduleTile()
-	if pending or tilingPaused then
+	if tilingPaused then
 		return
 	end
-	pending = true
-	hs.timer.doAfter(0.25, function()
-		pending = false
+	if tileTimer then
+		tileTimer:stop()
+	end
+	tileTimer = hs.timer.doAfter(0.1, function()
+		tileTimer = nil
 		local k = setKey(managedWindows())
 		if k ~= lastSet and pcall(tileNow) then
 			lastSet = k
@@ -187,11 +219,12 @@ local function scheduleTile()
 	end)
 end
 
-for _, e in ipairs({ "windowCreated", "windowDestroyed", "windowMinimized", "windowUnminimized" }) do
+for _, e in ipairs({ "windowCreated", "windowDestroyed", "windowMinimized", "windowUnminimized", "windowMoved" }) do
 	managedFilter:subscribe(hs.window.filter[e], scheduleTile)
 end
-hs.timer.doEvery(0.75, scheduleTile)
+hs.timer.doEvery(0.5, scheduleTile)
 hs.screen.watcher.new(scheduleTile)
+hs.timer.doAfter(0.5, scheduleTile) -- tile what's already open on load/reload
 hs.hotkey.bind({ "cmd", "ctrl" }, "R", tileNow) -- force re-tile
 
 -- focus & move: vim keys, wraps horizontally (hyprland: SUPER+hjkl / +SHIFT)
@@ -201,23 +234,28 @@ local function overlap(a, b)
 	return math.max(0, x), math.max(0, y)
 end
 
+-- candidates on the same screen as c, each with its frame captured once
+-- (frame() is an AX call; pick/edgeWrap reuse it instead of re-querying)
 local function candidates(c)
-	local cs = screenOf(c)
+	local cf = c:frame()
+	local cs = screenOfPoint({ x = cf.x + cf.w / 2, y = cf.y + cf.h / 2 })
 	local out = {}
 	for _, w in ipairs(managedWindows()) do
-		if w:id() ~= c:id() and screenOf(w):id() == cs:id() then
-			out[#out + 1] = w
+		if w:id() ~= c:id() then
+			local f = w:frame()
+			if screenOfPoint({ x = f.x + f.w / 2, y = f.y + f.h / 2 }):id() == cs:id() then
+				out[#out + 1] = { w = w, f = f }
+			end
 		end
 	end
-	return out
+	return out, cf
 end
 
 -- best window strictly in the dx/dy direction; score = distance minus overlap
-local function pick(cands, c, dx, dy)
-	local cf = c:frame()
+local function pick(cands, cf, dx, dy)
 	local best, bestScore
-	for _, w in ipairs(cands) do
-		local f = w:frame()
+	for _, e in ipairs(cands) do
+		local f = e.f
 		local ok = (dx > 0 and f.x >= cf.x + cf.w - 2)
 			or (dx < 0 and f.x + f.w <= cf.x + 2)
 			or (dy > 0 and f.y >= cf.y + cf.h - 2)
@@ -227,7 +265,7 @@ local function pick(cands, c, dx, dy)
 			local dist = (dx ~= 0) and math.abs(f.x - cf.x) or math.abs(f.y - cf.y)
 			local score = dist - (dx ~= 0 and oy or ox)
 			if not best or score < bestScore then
-				best, bestScore = w, score
+				best, bestScore = e.w, score
 			end
 		end
 	end
@@ -236,18 +274,18 @@ end
 
 -- nothing in that direction: wrap to the outermost column/row
 local function edgeWrap(cands, dx, dy)
-	local best
-	for _, w in ipairs(cands) do
+	local best, bestF
+	for _, e in ipairs(cands) do
 		if not best then
-			best = w
+			best, bestF = e.w, e.f
 		elseif dx > 0 then
-			if w:frame().x < best:frame().x then best = w end
+			if e.f.x < bestF.x then best, bestF = e.w, e.f end
 		elseif dx < 0 then
-			if w:frame().x > best:frame().x then best = w end
+			if e.f.x > bestF.x then best, bestF = e.w, e.f end
 		elseif dy > 0 then
-			if w:frame().y > best:frame().y then best = w end
+			if e.f.y > bestF.y then best, bestF = e.w, e.f end
 		else
-			if w:frame().y < best:frame().y then best = w end
+			if e.f.y < bestF.y then best, bestF = e.w, e.f end
 		end
 	end
 	return best
@@ -258,8 +296,8 @@ local function focusIn(dx, dy)
 	if not c then
 		return
 	end
-	local cands = candidates(c)
-	local t = pick(cands, c, dx, dy) or (dx ~= 0 and edgeWrap(cands, dx, dy))
+	local cands, cf = candidates(c)
+	local t = pick(cands, cf, dx, dy) or (dx ~= 0 and edgeWrap(cands, dx, dy))
 	if t then
 		t:focus()
 	end
@@ -270,10 +308,10 @@ local function moveIn(dx, dy) -- swap frames with the target
 	if not c then
 		return
 	end
-	local t = pick(candidates(c), c, dx, dy)
+	local cands, cf = candidates(c)
+	local t = pick(cands, cf, dx, dy)
 	if t then
-		local cf, tf = c:frame(), t:frame()
-		c:move(tf)
+		c:move(t:frame())
 		t:move(cf)
 	end
 end
@@ -283,6 +321,45 @@ for key, d in pairs(DIRS) do
 	hs.hotkey.bind(mod, key, function() focusIn(d[1], d[2]) end)
 	hs.hotkey.bind({ "cmd", "shift" }, key, function() moveIn(d[1], d[2]) end)
 end
+
+-- scrolling-layout stand-ins: no view to scroll in an equal-column tiler,
+-- so ,/. move focus prev/next column and [ ] move the focused window one
+-- slot left/right in tile order (Hyprland SUPER+,/. and SUPER+[ ]).
+hs.hotkey.bind(mod, ",", function() focusIn(-1, 0) end)
+hs.hotkey.bind(mod, ".", function() focusIn(1, 0) end)
+hs.hotkey.bind(mod, "[", function() moveIn(-1, 0) end)
+hs.hotkey.bind(mod, "]", function() moveIn(1, 0) end)
+
+-- cycle column widths (Hyprland SUPER+R / SUPER+SHIFT+R, 0.333/0.5/0.667/1.0).
+-- Only meaningful with 2 windows on the focused screen: the focused window
+-- takes the preset fraction, the other takes the remainder. Any later
+-- set change re-tiles back to equal columns.
+local widthPresets = { 0.333, 0.5, 0.667, 1.0 }
+local widthIdx = 2
+local function cycleWidth(dir)
+	local c = hs.window.focusedWindow()
+	if not c then
+		return
+	end
+	local wins = {}
+	for _, w in ipairs(managedWindows()) do
+		if screenOf(w):id() == screenOf(c):id() then
+			wins[#wins + 1] = w
+		end
+	end
+	table.sort(wins, function(a, b) return a:frame().x < b:frame().x end)
+	if #wins ~= 2 then
+		return
+	end
+	widthIdx = ((widthIdx - 1 + dir) % #widthPresets) + 1
+	local f = tileRect(screenOf(c))
+	local focusedW = (f.w - GAP) * widthPresets[widthIdx]
+	local leftW = wins[1]:id() == c:id() and focusedW or (f.w - GAP - focusedW)
+	wins[1]:move({ x = f.x, y = f.y, w = leftW, h = f.h })
+	wins[2]:move({ x = f.x + leftW + GAP, y = f.y, w = f.w - GAP - leftW, h = f.h })
+end
+hs.hotkey.bind(mod, "r", function() cycleWidth(1) end)
+hs.hotkey.bind({ "cmd", "shift" }, "r", function() cycleWidth(-1) end)
 
 -- move focused window to the other monitor (hyprland: SUPER+ALT+h/l)
 local function screenInDirection(current, dir)
@@ -315,7 +392,61 @@ end
 hs.hotkey.bind({ "cmd", "alt" }, "h", function() moveScreen(-1) end)
 hs.hotkey.bind({ "cmd", "alt" }, "l", function() moveScreen(1) end)
 
--- toggle tiling for the focused window (hyprland: SUPER+V float)
+-- scratch terminal (Hyprland SUPER+Return, special:term): a dedicated
+-- Alacritty window, minimized/unminimized on toggle. ⌘⇧U still makes a
+-- fresh window; this one remembers its window id across toggles.
+local scratchId = nil
+local function scratchWindow()
+	if not scratchId then
+		return nil
+	end
+	local ok, w = pcall(hs.window.get, scratchId)
+	if not ok or not w then
+		scratchId = nil
+		return nil
+	end
+	return w
+end
+hs.hotkey.bind(mod, "return", function()
+	local w = scratchWindow()
+	if w then
+		local fw = hs.window.focusedWindow()
+		if w:isMinimized() then
+			w:unminimize()
+			w:focus()
+		elseif fw and fw:id() == w:id() then
+			w:minimize()
+		else
+			w:focus()
+		end
+		return
+	end
+	local before = {}
+	local app = hs.application.find(apps.terminal)
+	if app then
+		for _, ww in ipairs(app:allWindows()) do
+			before[ww:id()] = true
+		end
+		pcall(hs.execute, ALACRITTY .. " msg create-window")
+	else
+		launch(apps.terminal)
+	end
+	hs.timer.doAfter(app and 0.7 or 1.2, function()
+		local a = hs.application.find(apps.terminal)
+		if a then
+			for _, ww in ipairs(a:allWindows()) do
+				if not before[ww:id()] then
+					scratchId = ww:id()
+					ww:focus()
+					break
+				end
+			end
+		end
+	end)
+end)
+
+-- toggle tiling for the focused window (kept Mac-only as ⌘⇧V; Hyprland's
+-- SUPER+d is not ported — ⌘d is left alone)
 hs.hotkey.bind({ "cmd", "shift" }, "V", function()
 	local w = hs.window.focusedWindow()
 	if not w then
@@ -396,17 +527,50 @@ local function sendToSpace(targetIdx)
 	hop(math.abs(targetIdx - from))
 end
 
+local function gotoSpaceIdx(n)
+	local sps = screenUserSpaces()
+	if sps[n] then
+		hs.spaces.gotoSpace(sps[n])
+		hs.timer.doAfter(1.2, scheduleTile) -- Mission Control click lands late
+	end
+end
+
+local function currentSpaceIdx()
+	local cur = hs.spaces.activeSpaceOnScreen()
+	for i, id in ipairs(screenUserSpaces()) do
+		if id == cur then
+			return i
+		end
+	end
+	return nil
+end
+
 for i = 1, 10 do
 	local key, n = tostring(i % 10), i
-	hs.hotkey.bind(mod, key, function()
-		local sps = screenUserSpaces()
-		if sps[n] then
-			hs.spaces.gotoSpace(sps[n])
-			hs.timer.doAfter(1.2, scheduleTile) -- Mission Control click lands late
-		end
-	end)
+	hs.hotkey.bind(mod, key, function() gotoSpaceIdx(n) end)
 	hs.hotkey.bind({ "cmd", "shift" }, key, function()
 		local c = hs.window.focusedWindow()
 		if c then sendToSpace(n) end
 	end)
 end
+
+-- scroll through workspaces with ⌘ held (Hyprland SUPER+mouse_up/down).
+-- Positive delta = scroll up = previous space, negative = next; flip the
+-- two if a trackpad's natural scrolling reports the opposite sign.
+local lastWheel = 0
+local wheelTap = hs.eventtap.new({ hs.eventtap.event.types.scrollWheelEvent }, function(event)
+	if not event:getFlags().cmd then
+		return false
+	end
+	local delta = event:getProperty(hs.eventtap.event.properties["scrollWheelEventDeltaAxis1"])
+	local now = hs.timer.secondsSinceEpoch()
+	if delta ~= 0 and now - lastWheel >= 0.3 then
+		lastWheel = now
+		local idx = currentSpaceIdx()
+		if idx then
+			gotoSpaceIdx(idx + (delta > 0 and -1 or 1))
+		end
+	end
+	return true -- consume while ⌘ is held so the app under it doesn't scroll
+end)
+wheelTap:start()
