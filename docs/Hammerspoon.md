@@ -48,6 +48,16 @@ Deliberately **not** ported from Hyprland: left-hand `q/w/e/r/t` and `z/x/c/v/b`
   - `apps` table — the launcher targets (terminal / fileManager / browser / obsidian)
   - `GAP` — pixels between columns · `ANIM` — animation duration in seconds
   - `MENUBAR` — top inset so the tiler doesn't run under the menu bar; bump it for a taller one
+  - `FFM_ENABLED` / `FFM_DELAY` — focus follows mouse (see below)
+
+## Focus follows mouse
+
+macOS has no native focus-follows-mouse, so Hammerspoon emulates Hyprland's `input.follow_mouse = 1`: the first move across a window boundary focuses **and raises** it (`w:focus()`), so `⌘` shortcuts and typing go to it with no click. `FFM_DELAY` (default `0`) optionally adds a dwell before focusing, for anyone who prefers it. Hovering the browser then hitting `⌘F`, or moving back to the terminal and typing, both just work. Only the frontmost app receives `⌘` keys on macOS, which is why this raises rather than focusing in place.
+
+- Boundary-crossing only: moving inside a window never refocuses it, so `⌘h/j/k/l` focus survives a parked cursor until the cursor leaves and re-enters. The 3px gap between columns is a dead zone.
+- Paused while dragging, while `⌘` is held (plus a 0.5s grace period after release), while a sheet/dialog is focused, and during Space drags / launch relocations.
+- Floating (tiling-excluded) windows are included; system windows (Spotlight, notifications) are not.
+- Disable by setting `FFM_ENABLED = false` and reloading.
 
 ## Gotchas / gaps vs Hyprland
 

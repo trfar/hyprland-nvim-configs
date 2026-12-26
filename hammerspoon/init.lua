@@ -18,6 +18,8 @@ local mod = { "cmd" } -- SUPER == Command
 local GAP = 3
 local ANIM = 0.15
 local MENUBAR = 25 -- top inset; bump for a taller menu bar
+local FFM_ENABLED = true -- focus follows mouse (Hyprland input.follow_mouse=1)
+local FFM_DELAY = 0 -- dwell (s) before hovering focuses a window; 0 = Hyprland-exact, focus on first move across a boundary
 
 hs.window.animationDuration = ANIM
 
@@ -772,3 +774,136 @@ local wheelTap = hs.eventtap.new({ hs.eventtap.event.types.scrollWheelEvent }, f
 	return true -- consume while ⌘ is held so the app under it doesn't scroll
 end)
 wheelTap:start()
+
+-- focus follows mouse (Hyprland input.follow_mouse=1): hovering a window
+-- focuses AND raises it, so ⌘ shortcuts / typing go to the window under
+-- the cursor with no click. macOS has no native equivalent and only the
+-- frontmost app gets ⌘ keys, so focus-only (becomeMain / AXMain) would
+-- break ⌘F etc. -- w:focus() is becomeMain + bring-to-front, which is
+-- also what picks the right window when one app has several open.
+-- Boundary-crossing only: movement inside a window never refocuses it,
+-- so ⌘h/j/k/l focus survives a parked cursor until the cursor leaves
+-- and re-enters. The 3px GAP is a dead zone: hovering it changes nothing.
+if FFM_ENABLED then
+	local ffm = { id = nil, frame = nil, timer = nil, dragTimer = nil, dragging = false, cmdHeld = false, cmdGateUntil = 0,
+		debug = { moves = 0, checks = 0, hits = 0, focuses = 0, guard = 0, modal = 0 } }
+	_ffmDebug = ffm.debug -- inspectable via `hs -c 'print(hs.inspect(_ffmDebug))'`
+
+	local MODAL = { AXDialog = true, AXSystemDialog = true, AXSheet = true, AXSavePanel = true, AXPopover = true }
+	local function isModal(w)
+		if not w then return false end
+		local okR, role = pcall(w.role, w)
+		local okS, sub = pcall(w.subrole, w)
+		return (okR and MODAL[role]) or (okS and MODAL[sub])
+	end
+
+	local function appName(w) -- same id -> app-name cache as isManaged
+		local name = appNameCache[w:id()]
+		if name == nil then
+			local a = w.application and w:application()
+			name = a and a:name() or false
+			appNameCache[w:id()] = name
+		end
+		return name
+	end
+
+	local function isFocusable(w) -- like isManaged, but floating windows count
+		if not w or w:id() == 0 then return false end -- desktop background
+		local name = appName(w)
+		if name and SYSTEM_APPS[name] then return false end
+		return w:isStandard() and w:isVisible() and not w:isMinimized()
+	end
+
+	local function focusUnderCursor()
+		ffm.debug.checks = ffm.debug.checks + 1
+		if tilingPaused or relocating or ffm.dragging or ffm.cmdHeld
+			or hs.timer.secondsSinceEpoch() < ffm.cmdGateUntil then
+			ffm.debug.guard = ffm.debug.guard + 1
+			return
+		end
+		local cur = hs.window.focusedWindow()
+		if isModal(cur) then
+			ffm.debug.modal = ffm.debug.modal + 1
+			return
+		end
+		local p = hs.mouse.absolutePosition()
+		-- still inside the last hovered window: boundary not crossed
+		if ffm.frame and frameContains(ffm.frame, p) then return end
+		-- orderedWindows() is front-to-back and on-screen only, so the
+		-- first hit is the topmost window under the cursor on any display.
+		for _, w in ipairs(hs.window.orderedWindows()) do
+			if isFocusable(w) then
+				local ok, f = pcall(w.frame, w)
+				if ok and f and frameContains(f, p) then
+					ffm.id, ffm.frame = w:id(), f
+					ffm.debug.hits = ffm.debug.hits + 1
+					if not cur or cur:id() ~= w:id() then
+						pcall(w.focus, w)
+						ffm.debug.focuses = ffm.debug.focuses + 1
+					end
+					return
+				end
+			end
+		end
+		-- gap / desktop / menu bar: clear, so re-entering a window refocuses
+		ffm.id, ffm.frame = nil, nil
+	end
+
+	local mouseTap = hs.eventtap.new({ hs.eventtap.event.types.mouseMoved }, function()
+		ffm.debug.moves = ffm.debug.moves + 1
+		if FFM_DELAY <= 0 then
+			-- synchronous: focus on the first move across a boundary, no
+			-- dwell. The cached-frame fast path in focusUnderCursor keeps
+			-- movement inside a window cheap.
+			focusUnderCursor()
+		else
+			-- trailing debounce: a burst of moves resets the timer, so focus
+			-- only changes once the cursor has rested FFM_DELAY on a window
+			if ffm.timer then ffm.timer:stop() end
+			ffm.timer = hs.timer.doAfter(FFM_DELAY, function()
+				ffm.timer = nil
+				focusUnderCursor()
+			end)
+		end
+		return false -- pass through
+	end)
+	mouseTap:start()
+
+	local dragTap = hs.eventtap.new({
+		hs.eventtap.event.types.leftMouseDragged,
+		hs.eventtap.event.types.rightMouseDragged,
+	}, function()
+		ffm.dragging = true
+		if ffm.dragTimer then ffm.dragTimer:stop() end
+		ffm.dragTimer = hs.timer.doAfter(0.5, function()
+			ffm.dragging, ffm.dragTimer = false, nil
+		end)
+		return false
+	end)
+	dragTap:start()
+
+	local cmdTap = hs.eventtap.new({ hs.eventtap.event.types.flagsChanged }, function(event)
+		local cmdNow = event:getFlags().cmd or false
+		if cmdNow then
+			ffm.cmdHeld = true
+		elseif ffm.cmdHeld then
+			-- grace period after ⌘ release: don't steal focus from the
+			-- app the ⌘ chord (⌘-scroll, menu bar) was aimed at
+			ffm.cmdHeld = false
+			ffm.cmdGateUntil = hs.timer.secondsSinceEpoch() + 0.5
+		end
+		return false
+	end)
+	cmdTap:start()
+
+	-- cached hover frame goes stale when windows move or focus changes
+	local ffmFilter = hs.window.filter.new(true) -- allow every window
+	for _, e in ipairs({ "windowMoved", "windowFocused", "windowDestroyed", "windowMinimized" }) do
+		ffmFilter:subscribe(hs.window.filter[e], function()
+			ffm.id, ffm.frame = nil, nil
+		end)
+	end
+	-- keep references: eventtaps/filters declared only as block-locals get
+	-- garbage-collected when the `if` exits, silently stopping the taps
+	_ffmTaps = { mouse = mouseTap, drag = dragTap, cmd = cmdTap, filter = ffmFilter }
+end
