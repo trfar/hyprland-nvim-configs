@@ -462,9 +462,7 @@ end)
 
 -- workspaces: the Nth *user* space per display (macOS "Displays have
 -- separate Spaces"). Cmd+N jumps; Cmd+Shift+N sends the focused window.
-local function screenUserSpaces()
-	local c = hs.window.focusedWindow()
-	local s = c and screenOf(c) or hs.screen.primaryScreen()
+local function userSpacesForScreen(s)
 	local all = hs.spaces.allSpaces()
 	local ids = all and all[s:getUUID()] or nil
 	local user = {}
@@ -476,29 +474,43 @@ local function screenUserSpaces()
 	return user
 end
 
+local function screenUserSpaces()
+	local c = hs.window.focusedWindow()
+	local s = c and screenOf(c) or hs.screen.primaryScreen()
+	return userSpacesForScreen(s)
+end
+
 -- moveWindowToSpace is broken on macOS 15/26 (Hammerspoon #3698), so
 -- simulate it: grab the title bar and drag to the screen edge — macOS
 -- switches space with the window. One edge drag per space; needs the
--- Input Monitoring permission for Hammerspoon.
-local function sendToSpace(targetIdx)
-	local w = hs.window.focusedWindow()
-	if not w then return end
-	local sps = screenUserSpaces()
+-- Input Monitoring permission for Hammerspoon. `w` must be visible on
+-- its screen's active space (callers gotoSpace() first when it is not).
+-- Returns false when there is nothing to do.
+local function dragWindowToSpace(w, targetIdx, onDone)
+	local screen = w:screen() or hs.screen.primaryScreen()
+	local sps = userSpacesForScreen(screen)
 	local from, target = nil, nil
-	local cur = hs.spaces.activeSpaceOnScreen()
+	local cur = hs.spaces.activeSpaceOnScreen(screen)
 	for i, id in ipairs(sps) do
 		if id == cur then from = i end
 		if i == targetIdx then target = id end
 	end
-	if not from or not target or from == targetIdx then return end
+	if not from or not target or from == targetIdx then
+		return false
+	end
 	local dir = targetIdx > from and 1 or -1
-	local sf = (w:screen() or hs.screen.primaryScreen()):fullFrame()
+	local sf = screen:fullFrame()
+	relocLog(string.format("dragWindowToSpace id=%s from=%s targetIdx=%s dir=%s frame=%s fullFrame=%s", tostring(w:id()), tostring(from), tostring(targetIdx), tostring(dir), hs.inspect(w:frame()), hs.inspect(sf)))
 	local mt = hs.eventtap.event.types
 	tilingPaused = true
 	local function hop(remaining)
 		if remaining == 0 then
 			tilingPaused = false
-			hs.timer.doAfter(0.5, scheduleTile)
+			if onDone then
+				onDone()
+			else
+				hs.timer.doAfter(0.5, scheduleTile)
+			end
 			return
 		end
 		local f = w:frame()
@@ -525,6 +537,14 @@ local function sendToSpace(targetIdx)
 		hs.timer.doAfter(0.25, function() step(1) end)
 	end
 	hop(math.abs(targetIdx - from))
+	return true
+end
+
+local function sendToSpace(targetIdx)
+	local w = hs.window.focusedWindow()
+	if w then
+		dragWindowToSpace(w, targetIdx)
+	end
 end
 
 local function gotoSpaceIdx(n)
@@ -543,6 +563,184 @@ local function currentSpaceIdx()
 		end
 	end
 	return nil
+end
+
+-- Launch-on-active-space: macOS assigns a freshly launched app's windows
+-- to the space it last used (Zen/Firefox restore to Desktop 1), not the
+-- space the user launched from, and Finder/Spotlight give Hammerspoon no
+-- pre-launch hook to change that. So react instead: on `launching`,
+-- snapshot the active space per display and every window ID on every
+-- user space; poll briefly for window IDs that appear on a space other
+-- than the one active at launch, then carry them back with the same
+-- edge-drag as ⌘⇧N (gotoSpace first — off-space windows are invisible
+-- to Accessibility until their space is active). Only fresh launches
+-- are corrected: activating an already-running app is left alone.
+local LAUNCH_POLL_TIMEOUT, LAUNCH_POLL_INTERVAL = 10, 0.3
+local pendingLaunch, launchPollTimer, relocating = nil, nil, false
+
+-- Diagnostics: inspectable via `hs -c 'print(hs.inspect(_relocDebug))'`
+_relocDebug = _relocDebug or {}
+local function relocLog(msg)
+	_relocDebug[#_relocDebug + 1] = string.format("%.3f %s", hs.timer.secondsSinceEpoch(), msg)
+	if #_relocDebug > 200 then
+		table.remove(_relocDebug, 1)
+	end
+end
+
+local function snapshotWindowIds()
+	local snap = {}
+	for _, ids in pairs(hs.spaces.allSpaces() or {}) do
+		for _, sid in ipairs(ids) do
+			if hs.spaces.spaceType(sid) == "user" then
+				local set = {}
+				local ok, wins = pcall(hs.spaces.windowsForSpace, sid)
+				if ok and wins then
+					for _, id in ipairs(wins) do
+						set[id] = true
+					end
+				end
+				snap[sid] = set
+			end
+		end
+	end
+	return snap
+end
+
+local function findMisplaced(pending)
+	local found = {}
+	for uuid, ids in pairs(hs.spaces.allSpaces() or {}) do
+		local origin = pending.origin[uuid]
+		if origin then
+			for _, sid in ipairs(ids) do
+				if sid ~= origin and hs.spaces.spaceType(sid) == "user" then
+					local ok, wins = pcall(hs.spaces.windowsForSpace, sid)
+					if ok and wins then
+						for _, id in ipairs(wins) do
+							if not (pending.before[sid] and pending.before[sid][id]) then
+								found[#found + 1] = { id = id, uuid = uuid, to = origin }
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return found
+end
+
+local function screenForUuid(uuid)
+	for _, s in ipairs(hs.screen.allScreens()) do
+		if s:getUUID() == uuid then
+			return s
+		end
+	end
+	return nil
+end
+
+local function relocateOne(cand, done)
+	local ok, ws = pcall(hs.spaces.windowSpaces, cand.id)
+	if not ok or not ws or #ws == 0 then
+		done()
+		return
+	end
+	for _, sid in ipairs(ws) do
+		if sid == cand.to then
+			done() -- already (or also, if sticky) on the target space
+			return
+		end
+	end
+	local screen = screenForUuid(cand.uuid) or hs.screen.primaryScreen()
+	local targetIdx = nil
+	for i, id in ipairs(userSpacesForScreen(screen)) do
+		if id == cand.to then
+			targetIdx = i
+		end
+	end
+	if not targetIdx then
+		done()
+		return
+	end
+	hs.spaces.gotoSpace(ws[1]) -- window's current space
+	relocLog(string.format("relocateOne id=%d ws=%s targetIdx=%s gotoSpace(%s)", cand.id, hs.inspect(ws), tostring(targetIdx), tostring(ws[1])))
+	hs.timer.doAfter(1.2, function() -- Mission Control click lands late
+		local ok2, w = pcall(hs.window.get, cand.id)
+		relocLog(string.format("  get id=%d ok=%s w=%s active=%s", cand.id, tostring(ok2), tostring(w), hs.inspect(hs.spaces.activeSpaces())))
+		if not ok2 or not w or not w:isStandard() or not w:isVisible() or w:isMinimized() then
+			done() -- not a real window (overlay/tooltip from windowsForSpace)
+			return
+		end
+		w:focus()
+		if not dragWindowToSpace(w, targetIdx, done) then
+			done()
+		end
+	end)
+end
+
+local function relocateNext(i, found, doneAll)
+	if i > #found then
+		doneAll()
+		return
+	end
+	relocateOne(found[i], function()
+		relocateNext(i + 1, found, doneAll)
+	end)
+end
+
+local function pollPendingLaunch()
+	if not pendingLaunch then
+		return
+	end
+	if relocating then
+		launchPollTimer = hs.timer.doAfter(LAUNCH_POLL_INTERVAL, pollPendingLaunch)
+		return
+	end
+	if hs.timer.secondsSinceEpoch() - pendingLaunch.started > LAUNCH_POLL_TIMEOUT then
+		pendingLaunch = nil
+		return
+	end
+	local found = findMisplaced(pendingLaunch)
+	if #found == 0 then
+		launchPollTimer = hs.timer.doAfter(LAUNCH_POLL_INTERVAL, pollPendingLaunch)
+		return
+	end
+	pendingLaunch = nil
+	relocating = true
+	relocLog(string.format("poll found %s", hs.inspect(found)))
+	relocateNext(1, found, function()
+		relocating = false
+		scheduleTile()
+	end)
+end
+
+_launchWatcherOk = nil
+local ok, err = pcall(function()
+	hs.application.watcher.new(function(name, event)
+		if event ~= hs.application.watcher.launching or not name then
+			return
+		end
+		if name == "Hammerspoon" or SYSTEM_APPS[name] then
+			return
+		end
+		local origin = hs.spaces.activeSpaces()
+		if not origin then
+			relocLog("launching " .. tostring(name) .. " origin=nil")
+			return
+		end
+		relocLog(string.format("launching %s origin=%s", name, hs.inspect(origin)))
+		if launchPollTimer then
+			launchPollTimer:stop()
+		end
+		pendingLaunch = {
+			started = hs.timer.secondsSinceEpoch(),
+			origin = origin,
+			before = snapshotWindowIds(),
+		}
+		launchPollTimer = hs.timer.doAfter(0.4, pollPendingLaunch)
+	end):start()
+end)
+_launchWatcherOk = ok
+if not ok then
+	relocLog("watcher start failed: " .. tostring(err))
 end
 
 for i = 1, 10 do
