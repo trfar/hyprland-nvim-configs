@@ -23,6 +23,27 @@ local FFM_DELAY = 0 -- dwell (s) before hovering focuses a window; 0 = Hyprland-
 
 hs.window.animationDuration = ANIM
 
+-- hs.mouse.absolutePosition flips between a callable table and a plain
+-- function across loads; normalize reads through this helper.
+local function mousePos()
+	local p = hs.mouse.absolutePosition
+	if type(p) == "function" then
+		return p()
+	end
+	return p
+end
+
+-- Diagnostics for launch relocation (see Launch-on-current-Space below).
+-- Defined here, before dragWindowToSpace: a local defined later in the
+-- file is not in scope inside earlier functions.
+_relocDebug = _relocDebug or {}
+local function relocLog(msg)
+	_relocDebug[#_relocDebug + 1] = string.format("%.3f %s", hs.timer.secondsSinceEpoch(), msg)
+	if #_relocDebug > 200 then
+		table.remove(_relocDebug, 1)
+	end
+end
+
 -- launchers. Search is ⌘F (Hyprland SUPER+f -> fuzzel); ⌘Space is
 -- swallowed below so Spotlight only opens via ⌘F. Native and untouched:
 -- ⌘⇧4 screenshot, Ctrl+Cmd+F fullscreen, ⌘M minimize.
@@ -488,16 +509,21 @@ end
 -- Input Monitoring permission for Hammerspoon. `w` must be visible on
 -- its screen's active space (callers gotoSpace() first when it is not).
 -- Returns false when there is nothing to do.
-local function dragWindowToSpace(w, targetIdx, onDone)
+local function dragWindowToSpace(w, targetIdx, onDone, fromIdx)
 	local screen = w:screen() or hs.screen.primaryScreen()
 	local sps = userSpacesForScreen(screen)
-	local from, target = nil, nil
-	local cur = hs.spaces.activeSpaceOnScreen(screen)
+	local from, target = fromIdx, nil
+	if not from then
+		local cur = hs.spaces.activeSpaceOnScreen(screen)
+		for i, id in ipairs(sps) do
+			if id == cur then from = i end
+		end
+	end
 	for i, id in ipairs(sps) do
-		if id == cur then from = i end
 		if i == targetIdx then target = id end
 	end
 	if not from or not target or from == targetIdx then
+		relocLog(string.format("dragWindowToSpace bail id=%s from=%s target=%s targetIdx=%s sps=%s", tostring(w:id()), tostring(from), tostring(target), tostring(targetIdx), hs.inspect(sps)))
 		return false
 	end
 	local dir = targetIdx > from and 1 or -1
@@ -522,7 +548,7 @@ local function dragWindowToSpace(w, targetIdx, onDone)
 		local function step(i)
 			if i > n then
 				hs.timer.doAfter(2.0, function() -- edge hold: native switch happens here
-					local p = hs.mouse.absolutePosition()
+					local p = mousePos()
 					hs.eventtap.event.newMouseEvent(mt["leftMouseUp"], p):post()
 					hs.timer.doAfter(0.6, function() hop(remaining - 1) end)
 				end)
@@ -567,27 +593,28 @@ local function currentSpaceIdx()
 	return nil
 end
 
--- Launch-on-active-space: macOS assigns a freshly launched app's windows
--- to the space it last used (Zen/Firefox restore to Desktop 1), not the
--- space the user launched from, and Finder/Spotlight give Hammerspoon no
+-- Launch-on-current-Space: macOS assigns a freshly launched app's windows
+-- to the Space it last used (Zen/Firefox restore to Desktop 1), not the
+-- Space the user launched from, and Finder/Spotlight give Hammerspoon no
 -- pre-launch hook to change that. So react instead: on `launching`,
--- snapshot the active space per display and every window ID on every
--- user space; poll briefly for window IDs that appear on a space other
--- than the one active at launch, then carry them back with the same
--- edge-drag as ⌘⇧N (gotoSpace first — off-space windows are invisible
--- to Accessibility until their space is active). Only fresh launches
--- are corrected: activating an already-running app is left alone.
+-- snapshot the active Space per display and every window ID on every
+-- user Space; poll briefly for window IDs that appear on a Space other
+-- than the one active at launch, then carry them back by dragging the
+-- window's thumbnail onto the launch Space's thumbnail in Mission
+-- Control (gotoSpace first — off-Space windows are invisible to
+-- Accessibility until their Space is active; the title-bar edge drag
+-- does not switch Spaces on macOS 26 here). Applies to any app,
+-- any display, and multiple restored windows; then the tiler runs on
+-- the launch Space. Only fresh launches are corrected: activating an
+-- already-running app is left alone.
 local LAUNCH_POLL_TIMEOUT, LAUNCH_POLL_INTERVAL = 10, 0.3
+-- Apps that should never be relocated, by name (e.g. an app you want to
+-- stay on the Space it last used). Add entries here; everything else is
+-- treated the same: fresh launches belong on the Space that was active
+-- when they were launched, on whatever display that Space is on.
+local LAUNCH_EXCLUDE = {}
 local pendingLaunch, launchPollTimer, relocating = nil, nil, false
 
--- Diagnostics: inspectable via `hs -c 'print(hs.inspect(_relocDebug))'`
-_relocDebug = _relocDebug or {}
-local function relocLog(msg)
-	_relocDebug[#_relocDebug + 1] = string.format("%.3f %s", hs.timer.secondsSinceEpoch(), msg)
-	if #_relocDebug > 200 then
-		table.remove(_relocDebug, 1)
-	end
-end
 
 local function snapshotWindowIds()
 	local snap = {}
@@ -619,7 +646,7 @@ local function findMisplaced(pending)
 					if ok and wins then
 						for _, id in ipairs(wins) do
 							if not (pending.before[sid] and pending.before[sid][id]) then
-								found[#found + 1] = { id = id, uuid = uuid, to = origin }
+								found[#found + 1] = { id = id, uuid = uuid, to = origin, app = pending.appName }
 							end
 						end
 					end
@@ -639,6 +666,153 @@ local function screenForUuid(uuid)
 	return nil
 end
 
+-- Mission Control thumbnail drag (after Drag.spoon / Hammerspoon #3698):
+-- the only window-to-Space move that works on macOS 15/26 here — the
+-- title-bar edge drag and hold+gotoSpace both fail to switch Spaces.
+-- `w` must be on its display's active Space. Opens Mission Control,
+-- drags the window's thumbnail onto the target Space's thumbnail, then
+-- clicks the thumbnail so the user lands on the target Space.
+local function mcDisplayGroups()
+	local dock = hs.application.applicationsForBundleID("com.apple.dock")[1]
+	if not dock then
+		return nil
+	end
+	for _, k in ipairs(hs.axuielement.applicationElement(dock)) do
+		if k.AXIdentifier == "mc" then
+			local groups = {}
+			for _, d in ipairs(k) do
+				if d.AXIdentifier == "mc.display" then
+					groups[#groups + 1] = d
+				end
+			end
+			return groups
+		end
+	end
+	return nil
+end
+
+local function mcWindows()
+	local groups = mcDisplayGroups()
+	if not groups then
+		return nil
+	end
+	local out = {}
+	for _, g in ipairs(groups) do
+		for _, el in ipairs(g) do
+			if el.AXIdentifier == "mc.windows" then
+				for _, win in ipairs(el) do
+					out[#out + 1] = win
+				end
+			end
+		end
+	end
+	return out
+end
+
+local function mcSpacesForDisplay(uuid)
+	local groups = mcDisplayGroups()
+	if not groups then
+		return nil
+	end
+	-- mc.display groups are in screen order; pick the one whose index
+	-- matches the display's position in allScreens().
+	local want = 0
+	for i, s in ipairs(hs.screen.allScreens()) do
+		if s:getUUID() == uuid then
+			want = i
+		end
+	end
+	local group = groups[want]
+	if not group then
+		return nil
+	end
+	for _, el in ipairs(group) do
+		if el.AXIdentifier == "mc.spaces" then
+			for _, child in ipairs(el) do
+				if child.AXIdentifier == "mc.spaces.list" then
+					local out = {}
+					for _, sp in ipairs(child) do
+						out[#out + 1] = sp
+					end
+					return out
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function moveWindowViaMissionControl(w, targetSpaceId, uuid, done)
+	local function mouseMove(p)
+		hs.eventtap.event.newMouseEvent(hs.eventtap.event.types.mouseMoved, p):post()
+	end
+	local function mouseDown(p)
+		hs.eventtap.event.newMouseEvent(hs.eventtap.event.types.leftMouseDown, p):post()
+	end
+	local function mouseUp(p)
+		hs.eventtap.event.newMouseEvent(hs.eventtap.event.types.leftMouseUp, p):post()
+	end
+	hs.spaces.openMissionControl()
+	mouseMove({ x = 10, y = 10 }) -- expand the Spaces bar
+	hs.timer.doAfter(0.5, function()
+		local wins = mcWindows()
+		if not wins then
+			relocLog("  mc: no window list")
+			done()
+			return
+		end
+		local title = w:title()
+		if not title or #title == 0 then
+			title = w:application() and w:application():name()
+		end
+		local startPos = nil
+		while title and #title > 0 and not startPos do
+			for _, win in ipairs(wins) do
+				if win.AXTitle and win.AXTitle:find(title, 1, true) then
+					startPos = hs.geometry(win.AXFrame).center
+					break
+				end
+			end
+			if not startPos then
+				local sep = title:find("%s+%S*$") or #title
+				title = title:sub(1, sep - 1)
+			end
+		end
+		if not startPos then
+			relocLog("  mc: no thumbnail for window")
+			done()
+			return
+		end
+		local spaces = mcSpacesForDisplay(uuid)
+		local idx = nil
+		for i, sid in ipairs((hs.spaces.allSpaces() or {})[uuid] or {}) do
+			if sid == targetSpaceId then
+				idx = i
+			end
+		end
+		if not spaces or not idx or not spaces[idx] then
+			relocLog("  mc: no target thumbnail")
+			done()
+			return
+		end
+		local endPos = hs.geometry(spaces[idx].AXFrame).center
+		relocLog(string.format("  mc: drag %s -> space idx %d", hs.inspect(startPos), idx))
+		mouseMove(startPos)
+		mouseDown(startPos)
+		hs.timer.doAfter(0.3, function()
+			hs.eventtap.event.newMouseEvent(hs.eventtap.event.types.leftMouseDragged, endPos):post()
+			hs.timer.doAfter(0.3, function()
+				mouseUp(endPos)
+				hs.timer.doAfter(0.5, function()
+					mouseDown(endPos) -- click target thumbnail: land on it
+					mouseUp(endPos)
+					hs.timer.doAfter(0.6, done)
+				end)
+			end)
+		end)
+	end)
+end
+
 local function relocateOne(cand, done)
 	local ok, ws = pcall(hs.spaces.windowSpaces, cand.id)
 	if not ok or not ws or #ws == 0 then
@@ -652,32 +826,36 @@ local function relocateOne(cand, done)
 		end
 	end
 	local screen = screenForUuid(cand.uuid) or hs.screen.primaryScreen()
-	local targetIdx = nil
-	for i, id in ipairs(userSpacesForScreen(screen)) do
-		if id == cand.to then
-			targetIdx = i
-		end
+	-- Only gotoSpace when not already on the window's Space: repeated
+	-- Mission Control clicks land on the wrong thumbnail. The window
+	-- is only visible to Accessibility once its Space is active.
+	local wait = 0.3
+	if hs.spaces.activeSpaceOnScreen(screen) ~= ws[1] then
+		hs.spaces.gotoSpace(ws[1])
+		relocLog(string.format("relocateOne id=%d ws=%s gotoSpace(%s)", cand.id, hs.inspect(ws), tostring(ws[1])))
+		wait = 1.2
 	end
-	if not targetIdx then
-		done()
-		return
-	end
-	hs.spaces.gotoSpace(ws[1]) -- window's current space
-	relocLog(string.format("relocateOne id=%d ws=%s targetIdx=%s gotoSpace(%s)", cand.id, hs.inspect(ws), tostring(targetIdx), tostring(ws[1])))
-	hs.timer.doAfter(1.2, function() -- Mission Control click lands late
+	hs.timer.doAfter(wait, function()
 		local ok2, w = pcall(hs.window.get, cand.id)
 		relocLog(string.format("  get id=%d ok=%s w=%s active=%s", cand.id, tostring(ok2), tostring(w), hs.inspect(hs.spaces.activeSpaces())))
 		if not ok2 or not w or not w:isStandard() or not w:isVisible() or w:isMinimized() then
 			done() -- not a real window (overlay/tooltip from windowsForSpace)
 			return
 		end
-		w:focus()
-		if not dragWindowToSpace(w, targetIdx, done) then
+		-- windowsForSpace diffs also flag pre-existing system windows
+		-- (the snapshot of a non-active Space is partial); only move
+		-- windows belonging to the app that was just launched.
+		local app = w:application() and w:application():name()
+		relocLog(string.format("  app check id=%d app=%s want=%s", cand.id, tostring(app), tostring(cand.app)))
+		if app ~= cand.app then
 			done()
+			return
 		end
+		w:focus()
+		relocLog(string.format("  mc-drag id=%d to=%s", cand.id, tostring(cand.to)))
+		moveWindowViaMissionControl(w, cand.to, cand.uuid, done)
 	end)
 end
-
 local function relocateNext(i, found, doneAll)
 	if i > #found then
 		doneAll()
@@ -714,36 +892,39 @@ local function pollPendingLaunch()
 	end)
 end
 
-_launchWatcherOk = nil
-local ok, err = pcall(function()
-	hs.application.watcher.new(function(name, event)
-		if event ~= hs.application.watcher.launching or not name then
-			return
-		end
-		if name == "Hammerspoon" or SYSTEM_APPS[name] then
-			return
-		end
-		local origin = hs.spaces.activeSpaces()
-		if not origin then
-			relocLog("launching " .. tostring(name) .. " origin=nil")
-			return
-		end
-		relocLog(string.format("launching %s origin=%s", name, hs.inspect(origin)))
-		if launchPollTimer then
-			launchPollTimer:stop()
-		end
-		pendingLaunch = {
-			started = hs.timer.secondsSinceEpoch(),
-			origin = origin,
-			before = snapshotWindowIds(),
-		}
-		launchPollTimer = hs.timer.doAfter(0.4, pollPendingLaunch)
-	end):start()
-end)
-_launchWatcherOk = ok
-if not ok then
-	relocLog("watcher start failed: " .. tostring(err))
+-- Retained in a global: an unreferenced watcher gets garbage-collected
+-- and silently stops delivering events (it fired a few times after
+-- reload, then went quiet). Stop the previous load's watcher first so
+-- reloads don't stack registrations.
+if _launchWatcher then
+	pcall(function() _launchWatcher:stop() end)
 end
+_launchWatcher = hs.application.watcher.new(function(name, event)
+	if event ~= hs.application.watcher.launching or not name then
+		return
+	end
+	if name == "Hammerspoon" or SYSTEM_APPS[name] or LAUNCH_EXCLUDE[name] then
+		return
+	end
+	local origin = hs.spaces.activeSpaces()
+	if not origin then
+		relocLog("launching " .. tostring(name) .. " origin=nil")
+		return
+	end
+	relocLog(string.format("launching %s origin=%s", name, hs.inspect(origin)))
+	if launchPollTimer then
+		launchPollTimer:stop()
+	end
+	pendingLaunch = {
+		started = hs.timer.secondsSinceEpoch(),
+		appName = name,
+		origin = origin,
+		before = snapshotWindowIds(),
+	}
+	launchPollTimer = hs.timer.doAfter(0.4, pollPendingLaunch)
+end)
+_launchWatcher:start()
+_launchWatcherOk = true
 
 for i = 1, 10 do
 	local key, n = tostring(i % 10), i
@@ -826,7 +1007,7 @@ if FFM_ENABLED then
 			ffm.debug.modal = ffm.debug.modal + 1
 			return
 		end
-		local p = hs.mouse.absolutePosition()
+		local p = mousePos()
 		-- still inside the last hovered window: boundary not crossed
 		if ffm.frame and frameContains(ffm.frame, p) then return end
 		-- orderedWindows() is front-to-back and on-screen only, so the
