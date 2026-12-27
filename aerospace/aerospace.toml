@@ -1,0 +1,165 @@
+# AeroSpace config — single-screen MacBook Pro (M3, Mac15,3).
+# Symlinked: ~/.config/aerospace -> <repo>/aerospace (see scripts/mac.sh).
+# Reload: aerospace reload-config (or auto-reload on save, once manually
+# reloaded to arm it).
+#
+# Modifier strategy (hybrid, chosen 2026-12-26):
+#   ⌘  = navigation core (same left thumb as Hyprland SUPER):
+#        ⌘hjkl focus, ⌘⇧hjkl move, ⌘⌥h/l monitor, ⌘1..0 / ⌘⇧1..0 workspaces
+#   ⌥  = workspace letters (preserves ⌘q/w/z/x/c/v/b editing shortcuts):
+#        ⌥qwert -> ws 1-5, ⌥zxcvb -> send to ws 1-5
+#   ⌘⇧ = launchers (as Hammerspoon did): ⌘⇧y/u/i/o/p
+# Hammerspoon keeps only: ⌘Return scratch, ⌘+scroll workspaces, ⌘F Spotlight,
+# ⌘Esc lock, ⌘⇧M shutdown, and focus-follows-mouse (see hammerspoon/init.lua).
+# FFM therefore lives in Hammerspoon; AeroSpace FFM stays off.
+
+config-version = 2
+
+start-at-login = true
+auto-reload-config = true
+
+# Normalizations OFF: with flatten on, `split` is a no-op and single-child
+# containers are erased; with opposite-orientation on, nested containers must
+# alternate h/v. Both off = freeform nesting, pre-split containers survive,
+# same-orientation nesting allowed. Cost: trees are harder to reason about;
+# `flatten-workspace-tree` (⌃⌘R) is the reset.
+enable-normalization-flatten-containers = false
+enable-normalization-opposite-orientation-for-nested-containers = false
+
+accordion-padding = 30
+default-root-container-layout = 'tiles'
+# Single wide built-in display. 'auto' would also pick horizontal here.
+default-root-container-orientation = 'horizontal'
+
+# Hyprland single-monitor mode: all 10 workspaces on the one screen.
+persistent-workspaces = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]
+
+# Focus-follows-mouse is Hammerspoon's job (see header).
+focus-follows-mouse.enabled = false
+
+# Single screen: no mouse warping on focus/monitor change.
+on-focused-monitor-changed = []
+
+# Hyprland gaps_in = 3, gaps_out = 0. AeroSpace tiles inside the visible
+# frame (above the menu bar), so outer top stays 0.
+gaps.inner.horizontal = 3
+gaps.inner.vertical = 3
+gaps.outer.left = 0
+gaps.outer.bottom = 0
+gaps.outer.top = 0
+gaps.outer.right = 0
+
+[mode.main.binding]
+    # --- Focus / move: ⌘hjkl / ⌘⇧hjkl (Hyprland SUPER+hjkl, wrap_focus) ---
+    cmd-h = 'focus --wrap-around left'
+    cmd-j = 'focus --wrap-around down'
+    cmd-k = 'focus --wrap-around up'
+    cmd-l = 'focus --wrap-around right'
+    cmd-shift-h = 'move left'
+    cmd-shift-j = 'move down'
+    cmd-shift-k = 'move up'
+    cmd-shift-l = 'move right'
+
+    # --- Move window to other monitor (Hyprland SUPER+ALT+h/l). No-op on a
+    # single display; kept for parity / future external display. ---
+    cmd-alt-h = 'move-node-to-monitor --focus-follows-window left'
+    cmd-alt-l = 'move-node-to-monitor --focus-follows-window right'
+
+    # --- Workspaces by number (Hyprland SUPER+1..0 / +SHIFT+1..0) ---
+    cmd-1 = 'workspace 1'
+    cmd-2 = 'workspace 2'
+    cmd-3 = 'workspace 3'
+    cmd-4 = 'workspace 4'
+    cmd-5 = 'workspace 5'
+    cmd-6 = 'workspace 6'
+    cmd-7 = 'workspace 7'
+    cmd-8 = 'workspace 8'
+    cmd-9 = 'workspace 9'
+    cmd-0 = 'workspace 10'
+    cmd-shift-1 = 'move-node-to-workspace 1'
+    cmd-shift-2 = 'move-node-to-workspace 2'
+    cmd-shift-3 = 'move-node-to-workspace 3'
+    cmd-shift-4 = 'move-node-to-workspace 4'
+    cmd-shift-5 = 'move-node-to-workspace 5'
+    cmd-shift-6 = 'move-node-to-workspace 6'
+    cmd-shift-7 = 'move-node-to-workspace 7'
+    cmd-shift-8 = 'move-node-to-workspace 8'
+    cmd-shift-9 = 'move-node-to-workspace 9'
+    cmd-shift-0 = 'move-node-to-workspace 10'
+
+    # --- Workspaces by letter on ⌥ (Hyprland SUPER+qwert / SUPER+zxcvb,
+    # moved off ⌘ to preserve Quit/Close/Undo/Cut/Copy/Paste/Bold) ---
+    alt-q = 'workspace 1'
+    alt-w = 'workspace 2'
+    alt-e = 'workspace 3'
+    alt-r = 'workspace 4'
+    alt-t = 'workspace 5'
+    alt-z = 'move-node-to-workspace 1'
+    alt-x = 'move-node-to-workspace 2'
+    alt-c = 'move-node-to-workspace 3'
+    alt-v = 'move-node-to-workspace 4'
+    alt-b = 'move-node-to-workspace 5'
+
+    # --- Launchers: ⌘⇧y/u/i/o/p (Hyprland SUPER+y/u/i/o/p, shifted as
+    # Hammerspoon did). All open a new window via new-window.sh, which
+    # nests it under the previous rightmost window (see script header). ---
+    cmd-shift-y = 'close'
+    # All open a new instance via new-window.sh (see header above).
+    cmd-shift-u = 'exec-and-forget $HOME/.config/aerospace/new-window.sh Alacritty'
+    # Split the focused window vertically; the next window you open lands
+    # below it. Desired shape: open A, open B (root h: A left, B right),
+    # focus B, ⌘⇧G, open C -> A left half full height, B north-east,
+    # C south-east (root h_tiles: [A, v_tiles [B, C]]). On a lone window
+    # this flips the root to stacked instead (reset with ⌃⌘R + layout).
+    cmd-shift-g = 'split vertical'
+    cmd-shift-i = 'exec-and-forget $HOME/.config/aerospace/new-window.sh Zen'
+    cmd-shift-o = 'exec-and-forget $HOME/.config/aerospace/new-window.sh Finder'
+    cmd-shift-p = 'exec-and-forget $HOME/.config/aerospace/new-window.sh Obsidian'
+
+    # --- Layout: fullscreen / float (Hyprland SUPER+s / SUPER+d, shifted
+    # to preserve Save / Duplicate) ---
+    cmd-shift-s = 'fullscreen'
+    cmd-shift-d = 'layout floating tiling'
+
+    # --- Scrolling-layout substitutes (no scrolling layout in AeroSpace):
+    # ⌘,. move focus prev/next column; ⌘CTRL+h/l swap column; ⌘[/] move slot. ---
+    cmd-comma = 'focus --wrap-around left'
+    cmd-period = 'focus --wrap-around right'
+    cmd-ctrl-h = 'move left'
+    cmd-ctrl-l = 'move right'
+    cmd-leftSquareBracket = 'move left'
+    cmd-rightSquareBracket = 'move right'
+
+    # --- Column-width cycle (Hyprland SUPER+R / +SHIFT+R presets
+    # 0.333/0.5/0.667/1.0): continuous resize instead of presets. ---
+    cmd-r = 'resize smart +50'
+    cmd-shift-r = 'resize smart -50'
+
+    # --- Master orientation (Hyprland SUPER+g orientationnext): toggle the
+    # focused container's orientation. On ⌥ to preserve ⌘G (find next). ---
+    alt-g = 'layout horizontal vertical'
+
+    # --- Join-with (btree reshaping, main mode): pair the focused window with
+    # the nearest node in that direction under a new container. With
+    # normalizations off this nests freely; `split opposite` also works now.
+    cmd-alt-shift-h = 'join-with left'
+    cmd-alt-shift-j = 'join-with down'
+    cmd-alt-shift-k = 'join-with up'
+    cmd-alt-shift-l = 'join-with right'
+
+    # --- Escape hatch: reset the workspace tree (Hammerspoon's ⌃⌘R retile). ---
+    cmd-ctrl-r = 'flatten-workspace-tree'
+
+    # --- Service mode: join-with (nesting, i3 split equivalent) etc. ---
+    cmd-shift-semicolon = 'mode service'
+
+# Service mode — bare keys, return with esc.
+[mode.service.binding]
+    esc = ['reload-config', 'mode main']
+    r = ['flatten-workspace-tree', 'mode main']
+    f = ['layout floating tiling', 'mode main']
+    backspace = ['close-all-windows-but-current', 'mode main']
+    alt-shift-h = ['join-with left', 'mode main']
+    alt-shift-j = ['join-with down', 'mode main']
+    alt-shift-k = ['join-with up', 'mode main']
+    alt-shift-l = ['join-with right', 'mode main']
